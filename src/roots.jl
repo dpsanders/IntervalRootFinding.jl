@@ -30,9 +30,12 @@ allowing to add callbacks and logging to the search.
 Parameters
 ==========
 - `contractor`: Contractor used to determine the status of a region.
-    Must be either `Newton`, `Krawczyk`, or `Bisection`. `Bisection` do not require
-    to compute the derivative of the function, but can also never guarantee the
-    existence of a root. Default: `Newton`.
+    Must be one of `Newton`, `Krawczyk`, `BoxNarrow`, or `Bisection`.
+    `Bisection` does not require the derivative of the function, but can
+    never guarantee the existence of a root. `BoxNarrow` runs box
+    consistency (Van Hentenryck 1997) before delegating to `Krawczyk`
+    for the existence/uniqueness test; tighter on non-linear systems
+    where variables appear multiple times. Default: `Newton`.
 - `derivative`: Explicit derivative of the function (or its jacobian for
     vector-valued functions) used by the `Newton` and `Krawczyk` contractors.
     Default: `nothing` (the derivative is computed automatically using ForwardDiff.jl).
