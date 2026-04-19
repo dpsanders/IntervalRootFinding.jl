@@ -12,6 +12,7 @@ struct RootProblem{C, F, G, R, S, T}
     max_iteration::Int
     where_bisect::T
     ignored_errors::Vector{DataType}
+    contractor_diameter_cutoff::Float64   # skip contractor when max(diam.(X)) > this
 end
 
 """
@@ -50,6 +51,12 @@ Parameters
     bisecting exactly on zero when starting with symmetrical regions,
     often leading to having a solution directly on the boundary of a region,
     which prevent the contractor to prove it's unicity. Default: `127/256`.
+- `contractor_diameter_cutoff`: skip the Newton/Krawczyk contractor
+    on boxes with `max(diam.(X)) > cutoff` and force bisection
+    instead.  Useful for problems where the initial search box is
+    very wide: the contractor's mean-value image can land outside
+    `X`, causing a false rejection of a root-containing box.
+    Default: `Inf` (always run the contractor).
 -`ignored_errors`: List of exceptions that are ignored during the processing
     of a region. If the error is encoutered, it is discarded and the region is bisected
     further.
@@ -66,7 +73,8 @@ function RootProblem(
         reltol = 0.0,
         max_iteration = 100_000,
         where_bisect = 0.49609375,  # 127//256
-        ignored_errors = [IntervalArithmetic.InconclusiveBooleanOperation])
+        ignored_errors = [IntervalArithmetic.InconclusiveBooleanOperation],
+        contractor_diameter_cutoff = Inf)
     
     N = length(root_region(root))
     if isnothing(derivative)
@@ -87,7 +95,8 @@ function RootProblem(
         reltol,
         max_iteration,
         where_bisect,
-        convert(Vector{DataType}, ignored_errors)
+        convert(Vector{DataType}, ignored_errors),
+        Float64(contractor_diameter_cutoff)
     )
 end
 
@@ -128,7 +137,22 @@ function under_tolerance(root_problem, root::Root)
     return false
 end
 
+_max_diam(r::Root) = _max_diam(root_region(r))
+_max_diam(X::Interval) = diam(X)
+_max_diam(X::AbstractVector{<:Interval}) = maximum(diam, X)
+
 function process(root_problem, root::Root)
+    # Diameter cutoff: on very wide boxes a Newton/Krawczyk image can
+    # land outside X (the Newton step from the box midpoint is far
+    # from any root), causing a *false* :empty rejection of a
+    # root-containing box.  Skip the contractor and force bisection
+    # until the box narrows into the linearisation regime.
+    cutoff = root_problem.contractor_diameter_cutoff
+    if isfinite(cutoff) && root_problem.contractor !== Bisection &&
+       _max_diam(root) > cutoff && !under_tolerance(root_problem, root)
+        return :branch, root
+    end
+
     contracted = nothing
     try
         contracted = contract(root_problem, root)
