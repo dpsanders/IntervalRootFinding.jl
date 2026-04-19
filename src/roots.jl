@@ -188,7 +188,7 @@ roots are guaranteed to contain no root of the function.
 For information about the optional search parameters,
 see [`RootProblem`](@ref).
 """
-function roots(f, region ; kwargs...)
+function roots(f, region ; cluster_postprocess = true, kwargs...)
     problem = RootProblem(f, region ; kwargs...)
     search = root_search(problem)
     endstate = nothing
@@ -205,13 +205,108 @@ function roots(f, region ; kwargs...)
     )
 
     rts = vcat(result.final_regions, result.unfinished_regions)
-    return map(rts) do rt
+    rts = map(rts) do rt
         if rt.status == :unknown && rt.convergence == :none
             return Root(rt.region, rt.status, :max_iterartion, rt.error)
         end
         return rt
     end
+
+    cluster_postprocess && (rts = _cluster_hull_postpass(problem, rts))
+    return rts
 end
+
+"""
+    _cluster_hull_postpass(problem, rts)
+
+Merge overlapping `:unknown` leaves and re-run the contractor on each
+cluster's hull.  When bisection cuts through a regular root the two
+adjacent leaves each fail strict inclusion individually, but the hull
+of the pair often gives the contractor enough slack to certify a
+single unique root.
+
+Skips when the contractor is `Bisection` (no certification possible).
+Leaves `:unique` roots untouched.
+"""
+function _cluster_hull_postpass(problem, rts)
+    problem.contractor === Bisection && return rts
+    isempty(rts) && return rts
+
+    # Partition into to-cluster (unknown) and pass-through (unique etc.)
+    unknown_idx = findall(r -> root_status(r) == :unknown, rts)
+    length(unknown_idx) < 2 && return rts
+
+    boxes = [root_region(rts[i]) for i in unknown_idx]
+    groups = _cluster_by_overlap(boxes)
+    length(groups) == length(boxes) && return rts  # nothing merged
+
+    T = eltype(rts)
+    other = T[r for r in rts if root_status(r) != :unknown]
+    new_unknown = T[]
+    for group in groups
+        if length(group) == 1
+            push!(new_unknown, rts[unknown_idx[group[1]]])
+            continue
+        end
+        hull_region = _hull_of([boxes[k] for k in group])
+        Rh = Root(hull_region, :unknown)
+        Rc = try
+            contract(problem, Rh)
+        catch
+            Rh   # if the contractor throws, leave the cluster alone
+        end
+        if root_status(Rc) == :unique
+            # Replace the whole cluster with a refined single root.
+            push!(other, refine(problem, Rc))
+        else
+            for k in group
+                push!(new_unknown, rts[unknown_idx[k]])
+            end
+        end
+    end
+    return vcat(other, new_unknown)
+end
+
+# Coordinate-wise overlap with a small relative slack (boxes from
+# bisection share an exact boundary; we want them to count as
+# overlapping).
+function _cluster_by_overlap(boxes::Vector)
+    n = length(boxes)
+    parent = collect(1:n)
+    function find(i)
+        while parent[i] != i
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        end
+        return i
+    end
+    for i in 1:n, j in (i+1):n
+        if _boxes_overlap(boxes[i], boxes[j])
+            ri, rj = find(i), find(j)
+            ri != rj && (parent[ri] = rj)
+        end
+    end
+    groups = Dict{Int, Vector{Int}}()
+    for i in 1:n
+        r = find(i); push!(get!(groups, r, Int[]), i)
+    end
+    return collect(values(groups))
+end
+
+_boxes_overlap(a::Interval, b::Interval; slack::Float64 = 1e-6) = begin
+    la, ua = inf(a), sup(a); lb, ub = inf(b), sup(b)
+    lo, hi = max(la, lb), min(ua, ub)
+    tol = slack * max(1.0, max(ua-la, ub-lb))
+    hi + tol >= lo
+end
+_boxes_overlap(a::AbstractVector, b::AbstractVector; slack::Float64 = 1e-6) =
+    all(k -> _boxes_overlap(a[k], b[k]; slack = slack), eachindex(a))
+
+_hull_of(boxes::Vector{<:Interval}) =
+    interval(minimum(inf, boxes), maximum(sup, boxes))
+_hull_of(boxes::Vector{<:AbstractVector{<:Interval}}) =
+    [interval(minimum(inf(b[k]) for b in boxes),
+              maximum(sup(b[k]) for b in boxes)) for k in eachindex(first(boxes))]
 
 # Acting on complex `Interval`
 function roots(f, region::Complex{<:Interval} ; derivative = nothing, contractor = Newton, kwargs...)
