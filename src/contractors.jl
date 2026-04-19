@@ -81,8 +81,48 @@ function contract(::Type{C}, f::F, derivative::Fp, R::Root) where {C <: Abstract
         return Root(NX, :unique)
     end
 
+    # ε-inflation fallback (Rump 1980 / Kearfott 1996).  On a box
+    # converged to near machine precision the strict-inclusion test
+    # cannot pass — the inner and outer endpoints of the contractor
+    # image differ by at most an ulp.  Widening X by a small ε and
+    # re-running the contractor often succeeds; if K(X_ε) ⊂ int(X_ε)
+    # then any root of f in X_ε (which contains X) is unique, and
+    # the contractor image on X_ε intersected back with X gives a
+    # tight enclosure of that root if it lies in X.
+    if !istrivial(NX) && _is_near_precision(NX, X)
+        for ε in (1e-3, 1e-2, 1e-1)
+            Xε = _inflate(X, ε)
+            Cε = contract(C, f, derivative, Xε)
+            (istrivial(Cε) || isempty_region(Cε)) && continue
+            NXε = intersect_region(Cε, Xε)
+            if NXε ⪽ Xε
+                # Unique root in Xε; tighten back into X if possible.
+                tight = intersect_region(NXε, X)
+                isempty_region(tight) && continue
+                return Root(tight, :unique)
+            end
+        end
+    end
+
     return Root(NX, :unknown)
 end
+
+# Box has been contracted but not strictly inside X.  Either the
+# contractor is genuinely stuck (root multiplicity, singular Jacobian)
+# or X has bisected down to where strict inclusion can't pass for
+# numerical reasons.  We try ε-inflation in the latter case only.
+function _is_near_precision(NX::Interval, X::Interval)
+    d = diam(X)
+    return d < 1e-8 || d < 16 * eps(max(abs(inf(X)), abs(sup(X))))
+end
+function _is_near_precision(NX::AbstractVector{<:Interval}, X::AbstractVector{<:Interval})
+    return any(i -> _is_near_precision(NX[i], X[i]), eachindex(X))
+end
+
+_inflate(X::Interval, ε) = let m = mid(X), r = radius(X), pad = max(r * (1 + ε), r + 1e-12)
+    interval(m - pad, m + pad)
+end
+_inflate(X::AbstractVector{<:Interval}, ε) = _inflate.(X, ε)
 
 function contract(root_problem::RootProblem{C}, R::Root) where C
     return contract(C, root_problem.f, root_problem.derivative, R)
