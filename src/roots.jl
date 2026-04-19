@@ -12,6 +12,7 @@ struct RootProblem{C, F, G, R, S, T}
     max_iteration::Int
     where_bisect::T
     ignored_errors::Vector{DataType}
+    deadline::Float64      # wall-clock limit in seconds, Inf = no limit
 end
 
 """
@@ -50,6 +51,12 @@ Parameters
     bisecting exactly on zero when starting with symmetrical regions,
     often leading to having a solution directly on the boundary of a region,
     which prevent the contractor to prove it's unicity. Default: `127/256`.
+- `time_limit`: Wall-clock budget in seconds.  When exceeded, the search
+    stops and any unfinished regions are returned with status `:unknown`
+    and convergence `:max_iterartion` (same as `max_iteration` exhaustion).
+    Default: `Inf` (no limit).  Useful for problems where per-iteration
+    cost is unpredictable (e.g. interval `cosh` on wide boxes), since
+    `max_iteration` alone does not enforce wall-clock.
 -`ignored_errors`: List of exceptions that are ignored during the processing
     of a region. If the error is encoutered, it is discarded and the region is bisected
     further.
@@ -66,7 +73,8 @@ function RootProblem(
         reltol = 0.0,
         max_iteration = 100_000,
         where_bisect = 0.49609375,  # 127//256
-        ignored_errors = [IntervalArithmetic.InconclusiveBooleanOperation])
+        ignored_errors = [IntervalArithmetic.InconclusiveBooleanOperation],
+        time_limit = Inf)
     
     N = length(root_region(root))
     if isnothing(derivative)
@@ -87,7 +95,8 @@ function RootProblem(
         reltol,
         max_iteration,
         where_bisect,
-        convert(Vector{DataType}, ignored_errors)
+        convert(Vector{DataType}, ignored_errors),
+        Float64(time_limit)
     )
 end
 
@@ -100,6 +109,7 @@ Base.show(io::IO, pb::RootProblem) = print(io, """
       Absolute tolerance: $(pb.abstol)
       Relative tolerance: $(pb.reltol)
       Maximum iterations: $(pb.max_iteration)
+      Time limit: $(isfinite(pb.deadline) ? string(pb.deadline, "s") : "no limit")
       Ignored errors: $(pb.ignored_errors)"""
 )
 
@@ -192,10 +202,12 @@ function roots(f, region ; kwargs...)
     problem = RootProblem(f, region ; kwargs...)
     search = root_search(problem)
     endstate = nothing
+    deadline = isfinite(problem.deadline) ? time() + problem.deadline : Inf
 
     for (iter, state) in enumerate(search)
         endstate = state
         iter >= problem.max_iteration && break
+        isfinite(deadline) && time() > deadline && break
     end
 
     result = BranchAndPrune.BranchAndPruneResult(
