@@ -23,6 +23,28 @@ struct Bisection <: AbstractContractor end
 struct Newton <: AbstractContractor end
 struct Krawczyk <: AbstractContractor end
 
+"""
+    HansenSengupta <: AbstractContractor
+
+Hansen–Sengupta contractor: an interval Gauss–Seidel sweep on the
+preconditioned Newton system `M y = −C f(c)` with `M = C F'(X)`,
+`y = X − c`, `c = mid(X)`, `C ≈ inv(F'(c))`.  Each row `i` contracts
+`y_i` using already-contracted `y_j` (`j < i`), which is tighter than
+`Krawczyk`'s single matrix–vector product at identical primitive
+cost (one interval Jacobian, one midpoint-Jacobian inverse).
+
+In 1-D Hansen–Sengupta coincides with `Krawczyk`; the scalar method
+forwards.
+
+References
+----------
+Hansen, E. R. & Sengupta, S. (1981). *Bounding solutions of systems
+of equations using interval analysis*. BIT 21, 203–211.
+Kearfott, R. B. (1996). *Rigorous Global Search: Continuous Problems*.
+Kluwer.
+"""
+struct HansenSengupta <: AbstractContractor end
+
 function contract(::Type{Newton}, f, derivative, X::Interval)
     m = interval(mid(X))
     return m - (f(m) / derivative(X))
@@ -57,6 +79,62 @@ function contract(::Type{Krawczyk}, f, derivative, X::AbstractVector)
 
     return mm - Y*f(mm) + (interval(I) - Y*J) * (X - mm)
 end
+
+# Scalar case coincides with Krawczyk.
+contract(::Type{HansenSengupta}, f, derivative, X::Interval) =
+    contract(Krawczyk, f, derivative, X)
+
+function contract(::Type{HansenSengupta}, f, derivative, X::AbstractVector)
+    J = derivative(X)
+    any(xx -> decoration(xx) == trv, J) && return interval(-Inf, Inf, trv)
+
+    m  = mid.(X)
+    dm = derivative(m)
+    det(dm) == 0 && return interval(-Inf, Inf, trv)
+
+    C  = interval.(inv(dm))
+    mm = interval.(m)
+
+    M = C * J                    # interval n×n
+    r = -(C * f(mm))             # interval n-vector (right-hand side)
+    d = X .- mm                  # current enclosure of y = x − c
+
+    # Interval Gauss–Seidel sweep on `M y = r`.  Row i uses the
+    # already-updated y_j for j < i (this is what separates HS from
+    # Krawczyk's single matrix–vector).  When M_ii contains zero,
+    # extended interval division would split y_i into two disjoint
+    # pieces; we skip the update in that case and rely on the outer
+    # branch-and-prune to bisect.
+    #
+    # We deliberately do *not* intersect y_i with d_i in-loop: doing
+    # so produces a `_trv` decoration in `IntervalArithmetic` when the
+    # intersection is thin, which the outer framework interprets as
+    # "contractor failed, force bisection" and defeats uniqueness
+    # certification on tight boxes.  The outer framework intersects
+    # the returned HS image with X at the boundary, so in-loop
+    # intersection is redundant anyway.
+    #
+    # `_hs_update` dispatches on the input type so the loop works for
+    # both mutable `Vector` (in-place `setindex!`) and immutable
+    # `SVector` (`Base.setindex` rebind).
+    y = d isa StaticArray ? d : copy(d)
+    for i in eachindex(X)
+        s = zero(M[1,1])
+        for j in eachindex(X)
+            j == i && continue
+            s += M[i,j] * y[j]
+        end
+        Mii = M[i,i]
+        if !in_interval(0.0, Mii)
+            y = _hs_update(y, (r[i] - s) / Mii, i)
+        end
+    end
+
+    return mm .+ y
+end
+
+_hs_update(y::StaticArray, x, i) = Base.setindex(y, x, i)
+_hs_update(y, x, i) = (y[i] = x; y)
 
 function contract(::Type{C}, f::F, derivative::Fp, R::Root) where {C <: AbstractContractor, F, Fp}
     # We first check with the simple bisection method
