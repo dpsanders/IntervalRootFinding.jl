@@ -3,7 +3,7 @@ using IntervalArithmetic.Symbols
 using BranchAndPrune
 using Test
 
-newtonlike_methods = [Newton, Krawczyk]
+newtonlike_methods = [Newton, Krawczyk, HansenSengupta]
 
 include("roots.jl")
 include("stationary_points.jl")
