@@ -10,6 +10,7 @@ include("stationary_points.jl")
 include("svectors.jl")
 include("test_smiley.jl")
 include("linear_eq.jl")
+include("precision.jl")
 
 # include("newton1d.jl")
 # include("quadratic.jl")

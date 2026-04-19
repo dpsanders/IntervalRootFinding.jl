@@ -41,6 +41,8 @@ Parameters
     (visit the smallest regions first) are supported. Default: `BreadthFirst`.
 - `abstol`: Absolute tolerance. The search is stopped when all dimensions
     of the remaining regions are smaller than `abstol`. Default: `1e-7`.
+    Passing e.g. `abstol = big"1e-20"` is supported and will promote
+    `reltol` and `where_bisect` to matching precision.
 - `reltol`: Relative tolerance. The search is stopped when all dimensions
     of the remaining regions are smaller than `reltol * mag(interval)`.
     Default: `0.0`.
@@ -67,7 +69,7 @@ function RootProblem(
         max_iteration = 100_000,
         where_bisect = 0.49609375,  # 127//256
         ignored_errors = [IntervalArithmetic.InconclusiveBooleanOperation])
-    
+
     N = length(root_region(root))
     if isnothing(derivative)
         if N == 1
@@ -77,16 +79,21 @@ function RootProblem(
         end
     end
 
+    # Promote the three T-typed numerics to a common type so callers
+    # can pass just `abstol = big"1e-20"` without also having to
+    # upgrade `reltol` and `where_bisect` to `BigFloat`.
+    T = promote_type(typeof(abstol), typeof(reltol), typeof(where_bisect))
+
     RootProblem(
         contractor,
         f,
         derivative,
         root,
         search_order,
-        abstol,
-        reltol,
+        convert(T, abstol),
+        convert(T, reltol),
         max_iteration,
-        where_bisect,
+        convert(T, where_bisect),
         convert(Vector{DataType}, ignored_errors)
     )
 end

@@ -31,6 +31,8 @@ export Bisection, Newton, Krawczyk, contract
 include("linear_eq.jl")
 export gauss_seidel_interval, gauss_elimination_interval, gauss_seidel_contractor
 
+include("refine.jl")
+
 include("complex.jl")
 
 include("newton1d.jl")
